@@ -1,0 +1,8 @@
+public/
+node_modules/
+.env
+.env.*
+GEMINI.md
+AI_RULES.md
+.agents/
+*.log
