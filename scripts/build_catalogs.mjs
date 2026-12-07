@@ -22,18 +22,30 @@ const KNOWN_SOAP_TITLES = [
 ];
 
 const REGION_PRESETS = [
-  { id: "global", regionCode: null, originalLanguages: null, cleanName: "Global", isIndianRegion: false },
-  { id: "india_all", regionCode: "IN", originalLanguages: "hi|te|ta|ml|kn|bn|mr|pa", cleanName: "Pan-India", isIndianRegion: true },
-  { id: "south_india_all", regionCode: "IN", originalLanguages: "te|ta|ml|kn", cleanName: "South India", isIndianRegion: true },
-  { id: "south_india_te", regionCode: "IN", originalLanguages: "te", cleanName: "Telugu", isIndianRegion: true },
-  { id: "south_india_ta", regionCode: "IN", originalLanguages: "ta", cleanName: "Tamil", isIndianRegion: true },
-  { id: "south_india_ml", regionCode: "IN", originalLanguages: "ml", cleanName: "Malayalam", isIndianRegion: true },
-  { id: "south_india_kn", regionCode: "IN", originalLanguages: "kn", cleanName: "Kannada", isIndianRegion: true },
-  { id: "north_india_hi", regionCode: "IN", originalLanguages: "hi|pa", cleanName: "North India", isIndianRegion: true },
-  { id: "us", regionCode: "US", originalLanguages: "en", cleanName: "United States", isIndianRegion: false },
-  { id: "gb", regionCode: "GB", originalLanguages: "en", cleanName: "United Kingdom", isIndianRegion: false },
-  { id: "kr", regionCode: "KR", originalLanguages: "ko", cleanName: "South Korea", isIndianRegion: false },
-  { id: "jp", regionCode: "JP", originalLanguages: "ja", cleanName: "Japan", isIndianRegion: false }
+  { id: "global", regionCode: null, originalLanguages: null, originCountries: null, cleanName: "Global", isIndianRegion: false },
+  { id: "india_all", regionCode: "IN", originalLanguages: "hi|te|ta|ml|kn|bn|mr|pa", originCountries: null, cleanName: "Pan-India", isIndianRegion: true },
+  { id: "south_india_all", regionCode: "IN", originalLanguages: "te|ta|ml|kn", originCountries: null, cleanName: "South India", isIndianRegion: true },
+  { id: "south_india_te", regionCode: "IN", originalLanguages: "te", originCountries: null, cleanName: "Telugu", isIndianRegion: true },
+  { id: "south_india_ta", regionCode: "IN", originalLanguages: "ta", originCountries: null, cleanName: "Tamil", isIndianRegion: true },
+  { id: "south_india_ml", regionCode: "IN", originalLanguages: "ml", originCountries: null, cleanName: "Malayalam", isIndianRegion: true },
+  { id: "south_india_kn", regionCode: "IN", originalLanguages: "kn", originCountries: null, cleanName: "Kannada", isIndianRegion: true },
+  { id: "north_india_hi", regionCode: "IN", originalLanguages: "hi|pa", originCountries: null, cleanName: "North India", isIndianRegion: true },
+  { id: "us", regionCode: "US", originalLanguages: "en", originCountries: "US", cleanName: "United States", isIndianRegion: false },
+  { id: "gb", regionCode: "GB", originalLanguages: "en", originCountries: "GB", cleanName: "United Kingdom", isIndianRegion: false },
+  { id: "kr", regionCode: "KR", originalLanguages: "ko", originCountries: null, cleanName: "South Korea", isIndianRegion: false },
+  { id: "jp", regionCode: "JP", originalLanguages: "ja", originCountries: null, cleanName: "Japan", isIndianRegion: false },
+  { id: "es_latam", regionCode: "MX", originalLanguages: "es", originCountries: "MX|CO|AR|CL|PE", cleanName: "Latin America", isIndianRegion: false },
+  { id: "br", regionCode: "BR", originalLanguages: "pt", originCountries: "BR", cleanName: "Brazil", isIndianRegion: false },
+  { id: "es", regionCode: "ES", originalLanguages: "es", originCountries: "ES", cleanName: "Spain", isIndianRegion: false },
+  { id: "fr", regionCode: "FR", originalLanguages: "fr", originCountries: null, cleanName: "France", isIndianRegion: false },
+  { id: "de", regionCode: "DE", originalLanguages: "de", originCountries: null, cleanName: "Germany", isIndianRegion: false },
+  { id: "it", regionCode: "IT", originalLanguages: "it", originCountries: null, cleanName: "Italy", isIndianRegion: false },
+  { id: "nordic", regionCode: "SE", originalLanguages: "sv|no|da|fi", originCountries: null, cleanName: "Nordic", isIndianRegion: false },
+  { id: "tr", regionCode: "TR", originalLanguages: "tr", originCountries: null, cleanName: "Turkey", isIndianRegion: false },
+  { id: "ar", regionCode: "EG", originalLanguages: "ar", originCountries: null, cleanName: "Arabic", isIndianRegion: false },
+  { id: "zh", regionCode: "CN", originalLanguages: "zh|cn", originCountries: null, cleanName: "Chinese", isIndianRegion: false },
+  { id: "th", regionCode: "TH", originalLanguages: "th", originCountries: null, cleanName: "Thailand", isIndianRegion: false },
+  { id: "id", regionCode: "ID", originalLanguages: "id", originCountries: null, cleanName: "Indonesia", isIndianRegion: false }
 ];
 
 const PROGRESSIVE_RAIL_DEFINITIONS = [
@@ -209,32 +221,34 @@ function buildRegionalCoreFeeds(preset, todayStr) {
 
   const cleanName = preset.cleanName;
   const langParam = preset.originalLanguages ? `with_original_language=${preset.originalLanguages}&` : "";
+  const originParam = preset.originCountries ? `with_origin_country=${preset.originCountries}&` : "";
+  const filterParam = `${langParam}${originParam}`;
   const regionParam = preset.regionCode ? `region=${preset.regionCode}&` : "";
   const feeds = [
-    { title: `Trending in ${cleanName}`, path: `/discover/movie?${langParam}${regionParam}sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "SPOTLIGHT", subtitle: `Top trending ${cleanName} releases` },
-    { title: `Popular ${cleanName} Movies`, path: `/discover/movie?${langParam}sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "MOVIES", subtitle: `Most watched ${cleanName} films` }
+    { title: `Trending in ${cleanName}`, path: `/discover/movie?${filterParam}${regionParam}sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "SPOTLIGHT", subtitle: `Top trending ${cleanName} releases` },
+    { title: `Popular ${cleanName} Movies`, path: `/discover/movie?${filterParam}sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "MOVIES", subtitle: `Most watched ${cleanName} films` }
   ];
 
   if (preset.isIndianRegion) {
-    feeds.push({ title: `Popular ${cleanName} Web Series`, path: `/discover/tv?${langParam}with_networks=${OTT_NETWORK_IDS}&without_genres=10766&sort_by=popularity.desc`, eyebrow: "WEB SERIES", subtitle: `Top rated ${cleanName} OTT originals & web series` });
-    feeds.push({ title: `${cleanName} Television Serials`, path: `/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TV SERIALS", subtitle: "Daily broadcast serials & television shows" });
+    feeds.push({ title: `Popular ${cleanName} Web Series`, path: `/discover/tv?${filterParam}with_networks=${OTT_NETWORK_IDS}&without_genres=10766&sort_by=popularity.desc`, eyebrow: "WEB SERIES", subtitle: `Top rated ${cleanName} OTT originals & web series` });
+    feeds.push({ title: `${cleanName} Television Serials`, path: `/discover/tv?${filterParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TV SERIALS", subtitle: "Daily broadcast serials & television shows" });
   } else {
-    feeds.push({ title: `Popular ${cleanName} Series`, path: `/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "SERIES", subtitle: `Top rated ${cleanName} television & series` });
+    feeds.push({ title: `Popular ${cleanName} Series`, path: `/discover/tv?${filterParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "SERIES", subtitle: `Top rated ${cleanName} television & series` });
   }
 
   feeds.push(
-    { title: `Top Rated ${cleanName} Cinema`, path: `/discover/movie?${langParam}sort_by=vote_average.desc&vote_count.gte=20`, eyebrow: "TOP RATED", subtitle: `Critically acclaimed ${cleanName} titles` },
-    { title: `${cleanName} Action Blockbusters`, path: `/discover/movie?${langParam}with_genres=28,12&sort_by=popularity.desc`, eyebrow: "ACTION", subtitle: `Action & thrillers from ${cleanName}` },
-    { title: `${cleanName} Thrillers & Suspense`, path: `/discover/movie?${langParam}with_genres=53&sort_by=popularity.desc`, eyebrow: "THRILLER", subtitle: "Suspenseful mysteries & investigations" },
-    { title: `${cleanName} Comedy Hits`, path: `/discover/movie?${langParam}with_genres=35&sort_by=popularity.desc`, eyebrow: "COMEDY", subtitle: "Best comedies & lighthearted entertainment" },
-    { title: `${cleanName} Romantic Stories`, path: `/discover/movie?${langParam}with_genres=10749&sort_by=popularity.desc`, eyebrow: "ROMANCE", subtitle: "Love & romantic relationships" },
-    { title: `${cleanName} Drama`, path: `/discover/movie?${langParam}with_genres=18&sort_by=popularity.desc`, eyebrow: "DRAMA", subtitle: "Powerful narratives & character drama" },
-    { title: `${cleanName} Family Entertainment`, path: `/discover/movie?${langParam}with_genres=10751&sort_by=popularity.desc`, eyebrow: "FAMILY", subtitle: "Entertaining stories for everyone" },
-    { title: `${cleanName} Crime & Mystery`, path: `/discover/tv?${langParam}with_genres=80,9648&sort_by=popularity.desc`, eyebrow: "CRIME", subtitle: "Dark mysteries & detective cases" },
-    { title: `${cleanName} Sci-Fi & Fantasy`, path: `/discover/movie?${langParam}with_genres=878,14&sort_by=popularity.desc`, eyebrow: "SCI-FI", subtitle: "Speculative fiction & adventures" },
-    { title: `${cleanName} Horror & Supernatural`, path: `/discover/movie?${langParam}with_genres=27&sort_by=popularity.desc`, eyebrow: "HORROR", subtitle: "Spine-chilling terror & supernatural mysteries" },
-    { title: `${cleanName} Adventure & Epic Stories`, path: `/discover/movie?${langParam}with_genres=12&sort_by=popularity.desc`, eyebrow: "ADVENTURE", subtitle: "Exciting journeys & quest sagas" },
-    { title: `All-Time ${cleanName} Classics`, path: `/discover/movie?${langParam}sort_by=vote_count.desc&primary_release_date.lte=2021-01-01`, eyebrow: "CLASSICS", subtitle: "Timeless cinematic masterworks" }
+    { title: `Top Rated ${cleanName} Cinema`, path: `/discover/movie?${filterParam}sort_by=vote_average.desc&vote_count.gte=20`, eyebrow: "TOP RATED", subtitle: `Critically acclaimed ${cleanName} titles` },
+    { title: `${cleanName} Action Blockbusters`, path: `/discover/movie?${filterParam}with_genres=28,12&sort_by=popularity.desc`, eyebrow: "ACTION", subtitle: `Action & thrillers from ${cleanName}` },
+    { title: `${cleanName} Thrillers & Suspense`, path: `/discover/movie?${filterParam}with_genres=53&sort_by=popularity.desc`, eyebrow: "THRILLER", subtitle: "Suspenseful mysteries & investigations" },
+    { title: `${cleanName} Comedy Hits`, path: `/discover/movie?${filterParam}with_genres=35&sort_by=popularity.desc`, eyebrow: "COMEDY", subtitle: "Best comedies & lighthearted entertainment" },
+    { title: `${cleanName} Romantic Stories`, path: `/discover/movie?${filterParam}with_genres=10749&sort_by=popularity.desc`, eyebrow: "ROMANCE", subtitle: "Love & romantic relationships" },
+    { title: `${cleanName} Drama`, path: `/discover/movie?${filterParam}with_genres=18&sort_by=popularity.desc`, eyebrow: "DRAMA", subtitle: "Powerful narratives & character drama" },
+    { title: `${cleanName} Family Entertainment`, path: `/discover/movie?${filterParam}with_genres=10751&sort_by=popularity.desc`, eyebrow: "FAMILY", subtitle: "Entertaining stories for everyone" },
+    { title: `${cleanName} Crime & Mystery`, path: `/discover/tv?${filterParam}with_genres=80,9648&sort_by=popularity.desc`, eyebrow: "CRIME", subtitle: "Dark mysteries & detective cases" },
+    { title: `${cleanName} Sci-Fi & Fantasy`, path: `/discover/movie?${filterParam}with_genres=878,14&sort_by=popularity.desc`, eyebrow: "SCI-FI", subtitle: "Speculative fiction & adventures" },
+    { title: `${cleanName} Horror & Supernatural`, path: `/discover/movie?${filterParam}with_genres=27&sort_by=popularity.desc`, eyebrow: "HORROR", subtitle: "Spine-chilling terror & supernatural mysteries" },
+    { title: `${cleanName} Adventure & Epic Stories`, path: `/discover/movie?${filterParam}with_genres=12&sort_by=popularity.desc`, eyebrow: "ADVENTURE", subtitle: "Exciting journeys & quest sagas" },
+    { title: `All-Time ${cleanName} Classics`, path: `/discover/movie?${filterParam}sort_by=vote_count.desc&primary_release_date.lte=2021-01-01`, eyebrow: "CLASSICS", subtitle: "Timeless cinematic masterworks" }
   );
   return feeds;
 }
@@ -530,7 +544,7 @@ async function main() {
     (feed) => fetchCatalogRow(feed, ctx)
   )).filter(Boolean);
 
-  console.log("Fetching home catalogs for all 12 region presets...");
+  console.log(`Fetching home catalogs for all ${REGION_PRESETS.length} region presets...`);
   const homeBundles = {};
   for (const preset of REGION_PRESETS) {
     const presetSoapIds = new Set();
@@ -570,12 +584,14 @@ async function main() {
   const tvByPreset = {};
   await mapWithConcurrency(REGION_PRESETS, CONCURRENCY_LIMIT, async (preset) => {
     const langParam = preset.originalLanguages ? `with_original_language=${preset.originalLanguages}&` : "";
+    const originParam = preset.originCountries ? `with_origin_country=${preset.originCountries}&` : "";
+    const filterParam = `${langParam}${originParam}`;
     const moviePath = preset.id === "global"
       ? "/trending/movie/day?language=en-US"
-      : `/discover/movie?${langParam}sort_by=popularity.desc&primary_release_date.lte=${todayStr}`;
+      : `/discover/movie?${filterParam}sort_by=popularity.desc&primary_release_date.lte=${todayStr}`;
     const tvPath = preset.id === "global"
       ? "/trending/tv/day?language=en-US"
-      : `/discover/tv?${langParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`;
+      : `/discover/tv?${filterParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`;
 
     movieByPreset[preset.id] = await buildTopTenList(moviePath, "MOVIE", ctx);
     tvByPreset[preset.id] = await buildTopTenList(tvPath, "TV_SERIES", ctx);
