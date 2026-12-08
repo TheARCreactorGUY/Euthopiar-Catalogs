@@ -8,7 +8,7 @@ const TMDB_BASE_URL = TMDB_API_KEY ? "https://api.themoviedb.org/3" : VAULT_BASE
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const OTT_NETWORK_IDS = "213|1024|3919|2739|3422|2590|4768|2162|3698|2235|3144|2420|2552";
 const SOAP_GENRE_ID = 10766;
-const CONCURRENCY_LIMIT = 4;
+const CONCURRENCY_LIMIT = 6;
 
 const KNOWN_SOAP_TITLES = [
   "anupamaa", "balika vadhu", "kyunki saas", "kasauti", "yeh rishta",
@@ -426,6 +426,26 @@ function isSoapItem(item, soapIds) {
   return Array.isArray(item.genres) && item.genres.some((g) => g.toLowerCase().includes("soap"));
 }
 
+async function verifyImageUrlReachable(url) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const resp = await fetch(url, {
+      method: "HEAD",
+      redirect: "follow",
+      headers: { "User-Agent": DEFAULT_USER_AGENT },
+      signal: controller.signal
+    });
+    if (!resp.ok) return false;
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    return ct.startsWith("image/") && !ct.includes("svg");
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchHeroEnrichment(candidate) {
   const isTv = candidate.type === "TV_SERIES" || candidate.type === "ANIME";
   const endpoint = isTv ? "tv" : "movie";
@@ -441,8 +461,10 @@ async function fetchHeroEnrichment(candidate) {
     let bestScore = -1;
     for (const logo of logos) {
       if (!logo?.file_path) continue;
+      const lowerPath = logo.file_path.toLowerCase();
+      if (lowerPath.endsWith(".svg")) continue;
       const langBonus = logo.iso_639_1 === "en" ? 10 : 0;
-      const pngBonus = logo.file_path.toLowerCase().endsWith(".png") ? 5 : 0;
+      const pngBonus = lowerPath.endsWith(".png") ? 5 : 0;
       const vote = typeof logo.vote_average === "number" ? logo.vote_average : 0;
       const score = vote + langBonus + pngBonus;
       if (score > bestScore) {
@@ -455,7 +477,10 @@ async function fetchHeroEnrichment(candidate) {
     }
   }
   if (!logoUrl && typeof imdbId === "string" && imdbId.startsWith("tt")) {
-    logoUrl = `https://images.metahub.space/logo/medium/${imdbId}/img.png`;
+    const candidateMetaUrl = `https://images.metahub.space/logo/medium/${imdbId}/img.png`;
+    if (await verifyImageUrlReachable(candidateMetaUrl)) {
+      logoUrl = candidateMetaUrl;
+    }
   }
 
   let contentRating = null;
@@ -609,56 +634,96 @@ async function main() {
     true
   );
 
-  // Hero pre-enrichment: collect top 8 non-soap items from top 2 rows of each preset
+  // Hero & prominent poster pre-enrichment: collect candidates across all 24 regions, Top 10, and Anime
   const heroCandidateMap = new Map();
+  function enrichmentKeyFor(item) {
+    const isTv = item.type === "TV_SERIES" || item.type === "ANIME";
+    return `${isTv ? "tv" : "movie"}:${item.id}`;
+  }
+  function addCandidate(item) {
+    if (!item || !item.id) return;
+    if (!item.backdropUrl && !item.posterUrl) return;
+    const key = enrichmentKeyFor(item);
+    if (!heroCandidateMap.has(key)) {
+      heroCandidateMap.set(key, item);
+    }
+  }
+
   for (const preset of REGION_PRESETS) {
     const bundle = homeBundles[preset.id];
     const soapSet = new Set(bundle.soapIds);
+    const maxPerPreset = preset.id === "global" ? 24 : 14;
+    const rowSlice = preset.id === "global" ? bundle.rows.slice(0, 4) : bundle.rows.slice(0, 2);
     const picked = [];
     const seenIds = new Set();
-    for (const row of bundle.rows.slice(0, 2)) {
+    for (const row of rowSlice) {
       for (const item of row.items) {
-        if (picked.length >= 8) break;
+        if (picked.length >= maxPerPreset) break;
         if (!item.backdropUrl && !item.posterUrl) continue;
         if (seenIds.has(item.id) || isSoapItem(item, soapSet)) continue;
         seenIds.add(item.id);
         picked.push(item);
-        const key = `${item.type}:${item.id}`;
-        if (!heroCandidateMap.has(key)) {
-          heroCandidateMap.set(key, item);
-        }
+        addCandidate(item);
       }
-      if (picked.length >= 8) break;
+      if (picked.length >= maxPerPreset) break;
     }
   }
 
+  for (const list of Object.values(movieByPreset)) {
+    for (const item of list.slice(0, 10)) addCandidate(item);
+  }
+  for (const list of Object.values(tvByPreset)) {
+    for (const item of list.slice(0, 10)) addCandidate(item);
+  }
+  for (const item of animeTopTen) addCandidate(item);
+  for (const item of trendingAllDay) addCandidate(item);
+  for (const row of animeRows.slice(0, 2)) {
+    for (const item of row.items.slice(0, 8)) addCandidate(item);
+  }
+
   const heroEntries = Array.from(heroCandidateMap.entries());
-  console.log(`Pre-enriching ${heroEntries.length} unique hero candidates (logos, ratings, certifications)...`);
+  console.log(`Pre-enriching ${heroEntries.length} unique hero & Top 10 candidates (verified logos, ratings, certifications)...`);
   const heroEnrichmentMap = new Map();
   await mapWithConcurrency(heroEntries, CONCURRENCY_LIMIT, async ([key, item]) => {
     const enriched = await fetchHeroEnrichment(item);
     if (enriched) heroEnrichmentMap.set(key, enriched);
   });
 
-  // Patch hero enrichments into all home bundles
-  for (const preset of REGION_PRESETS) {
-    const bundle = homeBundles[preset.id];
-    for (const row of bundle.rows) {
+  function patchItemWithEnrichment(item) {
+    const enriched = heroEnrichmentMap.get(enrichmentKeyFor(item));
+    if (!enriched) return item;
+    return {
+      ...item,
+      logoUrl: enriched.logoUrl || item.logoUrl || null,
+      contentRating: enriched.contentRating || item.contentRating || null,
+      rottenTomatoesRating: enriched.rottenTomatoesRating || item.rottenTomatoesRating || null,
+      rating: enriched.rating || item.rating || null,
+      genres: enriched.genres.length > 0 ? enriched.genres : (item.genres || [])
+    };
+  }
+
+  function patchRows(rows) {
+    for (const row of rows) {
       for (let i = 0; i < row.items.length; i++) {
-        const item = row.items[i];
-        const enriched = heroEnrichmentMap.get(`${item.type}:${item.id}`);
-        if (!enriched) continue;
-        row.items[i] = {
-          ...item,
-          logoUrl: enriched.logoUrl || item.logoUrl || null,
-          contentRating: enriched.contentRating || item.contentRating || null,
-          rottenTomatoesRating: enriched.rottenTomatoesRating || item.rottenTomatoesRating || null,
-          rating: enriched.rating || item.rating || null,
-          genres: enriched.genres.length > 0 ? enriched.genres : (item.genres || [])
-        };
+        row.items[i] = patchItemWithEnrichment(row.items[i]);
       }
     }
   }
+
+  // Patch verified logos & enrichments into all home, anime, progressive, and Top 10 bundles
+  for (const preset of REGION_PRESETS) {
+    patchRows(homeBundles[preset.id].rows);
+  }
+  patchRows(animeRows);
+  patchRows(progressiveRows);
+  for (const presetId of Object.keys(movieByPreset)) {
+    movieByPreset[presetId] = movieByPreset[presetId].map(patchItemWithEnrichment);
+  }
+  for (const presetId of Object.keys(tvByPreset)) {
+    tvByPreset[presetId] = tvByPreset[presetId].map(patchItemWithEnrichment);
+  }
+  const patchedAnimeTopTen = animeTopTen.map(patchItemWithEnrichment);
+  const patchedTrendingAllDay = trendingAllDay.map(patchItemWithEnrichment);
 
   // Validate critical bundles before writing
   if (homeBundles.global.rows.length === 0 || progressiveRows.length === 0 || animeRows.length === 0 || trendingAllDay.length === 0) {
@@ -693,8 +758,8 @@ async function main() {
     generatedAtMs,
     movieByPreset,
     tvByPreset,
-    anime: animeTopTen,
-    trendingAllDay
+    anime: patchedAnimeTopTen,
+    trendingAllDay: patchedTrendingAllDay
   });
 
   const manifest = {
