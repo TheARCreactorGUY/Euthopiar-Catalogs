@@ -8,6 +8,7 @@ const TMDB_BASE_URL = TMDB_API_KEY ? "https://api.themoviedb.org/3" : VAULT_BASE
 const DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 const OTT_NETWORK_IDS = "213|1024|3919|2739|3422|2590|4768|2162|3698|2235|3144|2420|2552";
 const SOAP_GENRE_ID = 10766;
+const MAX_HERO_EPISODES = 100;
 const CONCURRENCY_LIMIT = 6;
 
 const KNOWN_SOAP_TITLES = [
@@ -184,6 +185,8 @@ function buildRegionalCoreFeeds(preset, todayStr) {
       { title: "Malayalam Cinema", path: `/discover/movie?with_original_language=ml&sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "MOLLYWOOD", subtitle: "Critically acclaimed Malayalam films" },
       { title: "Kannada Cinema", path: `/discover/movie?with_original_language=kn&sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "SANDALWOOD", subtitle: "Sandalwood hits & mass cinema" },
       { title: "Popular South Indian Web Series", path: `/discover/tv?with_original_language=${langs}&with_networks=${OTT_NETWORK_IDS}&without_genres=10766&sort_by=popularity.desc`, eyebrow: "WEB SERIES", subtitle: "Regional OTT originals & streaming series" },
+      { title: "Trending South Indian Series", path: `/discover/tv?with_original_language=${langs}&without_genres=10766&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TRENDING", subtitle: "Trending South Indian series right now" },
+      { title: "Top Rated South Indian Series", path: `/discover/tv?with_original_language=${langs}&without_genres=10766&sort_by=vote_average.desc&vote_count.gte=25`, eyebrow: "TOP RATED", subtitle: "Highest rated South Indian web & TV series" },
       { title: "South Indian Television Serials", path: `/discover/tv?with_original_language=${langs}&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TV SERIALS", subtitle: "Daily broadcast serials & television shows" },
       { title: "Top Rated South Indian Cinema", path: `/discover/movie?with_original_language=${langs}&sort_by=vote_average.desc&vote_count.gte=30`, eyebrow: "TOP RATED", subtitle: "Highest rated South Indian movies" },
       { title: "South Indian Action Hits", path: `/discover/movie?with_original_language=${langs}&with_genres=28,12&sort_by=popularity.desc`, eyebrow: "ACTION", subtitle: "High-octane mass action" },
@@ -207,6 +210,8 @@ function buildRegionalCoreFeeds(preset, todayStr) {
       { title: "Malayalam Cinema", path: `/discover/movie?with_original_language=ml&sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "MOLLYWOOD", subtitle: "Critically acclaimed Malayalam cinema" },
       { title: "Kannada Cinema", path: `/discover/movie?with_original_language=kn&sort_by=popularity.desc&primary_release_date.lte=${todayStr}`, eyebrow: "SANDALWOOD", subtitle: "Sandalwood hits & mass cinema" },
       { title: "Popular Indian Web Series", path: `/discover/tv?with_original_language=${langs}&with_networks=${OTT_NETWORK_IDS}&without_genres=10766&sort_by=popularity.desc`, eyebrow: "WEB SERIES", subtitle: "Trending Indian OTT originals & web series" },
+      { title: "Trending Indian Web Series", path: `/discover/tv?with_original_language=${langs}&without_genres=10766&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TRENDING", subtitle: "Trending Indian web series right now" },
+      { title: "Top Rated Indian Series", path: `/discover/tv?with_original_language=${langs}&without_genres=10766&sort_by=vote_average.desc&vote_count.gte=25`, eyebrow: "TOP RATED", subtitle: "Highest rated Indian web & TV series" },
       { title: "Indian Television Serials", path: `/discover/tv?with_original_language=${langs}&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TV SERIALS", subtitle: "Popular broadcast television serials & daily soaps" },
       { title: "Top Rated Indian Cinema", path: `/discover/movie?with_original_language=${langs}&sort_by=vote_average.desc&vote_count.gte=40`, eyebrow: "TOP RATED", subtitle: "All-time highest rated Indian films" },
       { title: "Indian Action & Masala", path: `/discover/movie?with_original_language=${langs}&with_genres=28,12&sort_by=popularity.desc`, eyebrow: "ACTION", subtitle: "High energy action entertainers" },
@@ -231,9 +236,13 @@ function buildRegionalCoreFeeds(preset, todayStr) {
 
   if (preset.isIndianRegion) {
     feeds.push({ title: `Popular ${cleanName} Web Series`, path: `/discover/tv?${filterParam}with_networks=${OTT_NETWORK_IDS}&without_genres=10766&sort_by=popularity.desc`, eyebrow: "WEB SERIES", subtitle: `Top rated ${cleanName} OTT originals & web series` });
+    feeds.push({ title: `Trending ${cleanName} Series`, path: `/discover/tv?${filterParam}without_genres=10766&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TRENDING", subtitle: `Trending ${cleanName} series right now` });
+    feeds.push({ title: `Top Rated ${cleanName} Series`, path: `/discover/tv?${filterParam}without_genres=10766&sort_by=vote_average.desc&vote_count.gte=25`, eyebrow: "TOP RATED", subtitle: `Highest rated ${cleanName} series` });
     feeds.push({ title: `${cleanName} Television Serials`, path: `/discover/tv?${filterParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TV SERIALS", subtitle: "Daily broadcast serials & television shows" });
   } else {
-    feeds.push({ title: `Popular ${cleanName} Series`, path: `/discover/tv?${filterParam}sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "SERIES", subtitle: `Top rated ${cleanName} television & series` });
+    feeds.push({ title: `Trending ${cleanName} Series`, path: `/discover/tv?${filterParam}without_genres=10766&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "TRENDING", subtitle: `Trending ${cleanName} series right now` });
+    feeds.push({ title: `Popular ${cleanName} Series`, path: `/discover/tv?${filterParam}without_genres=10766&sort_by=popularity.desc&first_air_date.lte=${todayStr}`, eyebrow: "SERIES", subtitle: `Top rated ${cleanName} television & series` });
+    feeds.push({ title: `Top Rated ${cleanName} Series`, path: `/discover/tv?${filterParam}without_genres=10766&sort_by=vote_average.desc&vote_count.gte=25`, eyebrow: "TOP RATED", subtitle: `Highest rated ${cleanName} series` });
   }
 
   feeds.push(
@@ -419,6 +428,7 @@ async function fetchCatalogRow(feed, ctx) {
 }
 
 function isSoapItem(item, soapIds) {
+  if (typeof item.episodeCount === "number" && item.episodeCount > MAX_HERO_EPISODES) return true;
   if (item.type !== "TV_SERIES") return false;
   if (soapIds.has(item.id)) return true;
   const lower = (item.title || "").toLowerCase();
@@ -505,8 +515,11 @@ async function fetchHeroEnrichment(candidate) {
   const rottenTomatoesRating = voteAvg != null
     ? `${Math.min(99, Math.max(40, Math.round(voteAvg * 10 + 4)))}%`
     : null;
+  const episodeCount = isTv && typeof root.number_of_episodes === "number" && root.number_of_episodes > 0
+    ? Math.round(root.number_of_episodes)
+    : null;
 
-  return { logoUrl, contentRating, genres, rating, rottenTomatoesRating };
+  return { logoUrl, contentRating, genres, rating, rottenTomatoesRating, episodeCount };
 }
 
 async function buildTopTenList(pathWithQuery, type, ctx, filterPersons = false) {
@@ -652,21 +665,39 @@ async function main() {
   for (const preset of REGION_PRESETS) {
     const bundle = homeBundles[preset.id];
     const soapSet = new Set(bundle.soapIds);
-    const maxPerPreset = preset.id === "global" ? 24 : 14;
-    const rowSlice = preset.id === "global" ? bundle.rows.slice(0, 4) : bundle.rows.slice(0, 2);
-    const picked = [];
-    const seenIds = new Set();
-    for (const row of rowSlice) {
-      for (const item of row.items) {
-        if (picked.length >= maxPerPreset) break;
-        if (!item.backdropUrl && !item.posterUrl) continue;
-        if (seenIds.has(item.id) || isSoapItem(item, soapSet)) continue;
-        seenIds.add(item.id);
-        picked.push(item);
-        addCandidate(item);
+    const collectBucket = (sourceRows, itemPredicate, limit) => {
+      let count = 0;
+      const seen = new Set();
+      for (const row of sourceRows) {
+        for (const item of row.items) {
+          if (count >= limit) return;
+          if (!item.backdropUrl && !item.posterUrl) continue;
+          if (seen.has(item.id) || isSoapItem(item, soapSet)) continue;
+          if (!itemPredicate(item, row)) continue;
+          seen.add(item.id);
+          count++;
+          addCandidate(item);
+        }
       }
-      if (picked.length >= maxPerPreset) break;
-    }
+    };
+
+    const topCoreLimit = preset.id === "global" ? 18 : 10;
+    const categoryLimit = preset.id === "global" ? 12 : 8;
+    const coreRows = bundle.rows.slice(0, preset.id === "global" ? 4 : 3);
+    const trendingRows = bundle.rows.filter((row) => {
+      const t = row.title.toLowerCase();
+      return t.includes("trend") || t.includes("popular") || (row.eyebrow || "").toLowerCase() === "spotlight";
+    });
+    const nonSoapTvRows = bundle.rows.filter((row) => {
+      const t = row.title.toLowerCase();
+      const eb = (row.eyebrow || "").toLowerCase();
+      return !t.includes("serial") && !t.includes("soap") && eb !== "tv serials";
+    });
+
+    collectBucket(coreRows, () => true, topCoreLimit);
+    collectBucket(trendingRows, () => true, categoryLimit);
+    collectBucket(bundle.rows, (item) => item.type === "MOVIE", categoryLimit);
+    collectBucket(nonSoapTvRows, (item) => item.type === "TV_SERIES", categoryLimit);
   }
 
   for (const list of Object.values(movieByPreset)) {
@@ -677,7 +708,7 @@ async function main() {
   }
   for (const item of animeTopTen) addCandidate(item);
   for (const item of trendingAllDay) addCandidate(item);
-  for (const row of animeRows.slice(0, 2)) {
+  for (const row of animeRows.slice(0, 3)) {
     for (const item of row.items.slice(0, 8)) addCandidate(item);
   }
 
@@ -689,16 +720,24 @@ async function main() {
     if (enriched) heroEnrichmentMap.set(key, enriched);
   });
 
+  const longRunningHeroExcludedIds = new Set();
+
   function patchItemWithEnrichment(item) {
     const enriched = heroEnrichmentMap.get(enrichmentKeyFor(item));
     if (!enriched) return item;
+    if ((item.type === "TV_SERIES" || item.type === "ANIME") &&
+        enriched.episodeCount != null &&
+        enriched.episodeCount > MAX_HERO_EPISODES) {
+      longRunningHeroExcludedIds.add(String(item.id));
+    }
     return {
       ...item,
       logoUrl: enriched.logoUrl || item.logoUrl || null,
       contentRating: enriched.contentRating || item.contentRating || null,
       rottenTomatoesRating: enriched.rottenTomatoesRating || item.rottenTomatoesRating || null,
       rating: enriched.rating || item.rating || null,
-      genres: enriched.genres.length > 0 ? enriched.genres : (item.genres || [])
+      genres: enriched.genres.length > 0 ? enriched.genres : (item.genres || []),
+      episodeCount: enriched.episodeCount ?? item.episodeCount ?? null
     };
   }
 
@@ -725,6 +764,14 @@ async function main() {
   const patchedAnimeTopTen = animeTopTen.map(patchItemWithEnrichment);
   const patchedTrendingAllDay = trendingAllDay.map(patchItemWithEnrichment);
 
+  // Merge >100-episode series into every bundle's soapIds so client guards exclude them from all Hero Carousels
+  for (const preset of REGION_PRESETS) {
+    homeBundles[preset.id].soapIds = Array.from(
+      new Set([...homeBundles[preset.id].soapIds, ...longRunningHeroExcludedIds])
+    );
+  }
+  const allExcludedIds = Array.from(new Set([...ctx.soapIds, ...longRunningHeroExcludedIds]));
+
   // Validate critical bundles before writing
   if (homeBundles.global.rows.length === 0 || progressiveRows.length === 0 || animeRows.length === 0 || trendingAllDay.length === 0) {
     console.error("Aborting: one or more critical static bundles returned empty.");
@@ -747,12 +794,12 @@ async function main() {
   await writeBundle("progressive_global.json", {
     generatedAtMs,
     rows: progressiveRows,
-    soapIds: Array.from(ctx.soapIds)
+    soapIds: allExcludedIds
   });
   await writeBundle("anime.json", {
     generatedAtMs,
     rows: animeRows,
-    soapIds: []
+    soapIds: Array.from(longRunningHeroExcludedIds)
   });
   await writeBundle("topten.json", {
     generatedAtMs,
