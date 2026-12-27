@@ -28,6 +28,14 @@ jobs:
         with:
           node-version: "24"
 
+      - name: Restore incremental TMDB enrichment cache
+        uses: actions/cache@v5
+        with:
+          path: .cache
+          key: tmdb-enrichment-v2-${{ github.run_id }}
+          restore-keys: |
+            tmdb-enrichment-v2-
+
       - name: Build static catalog JSON bundles
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}

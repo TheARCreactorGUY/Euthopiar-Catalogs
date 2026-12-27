@@ -1,6 +1,25 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  CACHE_VERSION,
+  LOGO_CACHE_TTL_MS,
+  MAX_V2_PAGES,
+  PAGED_PROVIDER_REGIONS,
+  TMDB_IMAGE_BASES,
+  WATCH_REGIONS,
+  buildImdbToTmdbMap,
+  buildProviderRowSpecs,
+  encodeCompactV2Item,
+  extractOriginCountries,
+  isCacheEntryFresh,
+  mapGenreIdsToNames,
+  normalizeLangCode,
+  paginateCompactItems,
+  providersForRegion,
+  pruneEnrichmentCache,
+  slugifyRail,
+} from "./catalog_v2.mjs";
 
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || "").trim();
 const VAULT_BASE_URL = "https://euthopiar-vault.sehgalvansh716.workers.dev/3";
@@ -25,7 +44,10 @@ const SCRIPTED_TOP_RATED_EXCLUDE_GENRES = `${JUNK_TV_GENRES},${KIDS_GENRE_ID},${
 const MAX_SERIES_EPISODES = 100;
 const TARGET_ROW_ITEMS = 20;
 const MIN_ROW_ITEMS = 8;
+const MIN_BACKFILL_ITEMS = 16;
 const CONCURRENCY_LIMIT = 12;
+const TMDB_MIN_INTERVAL_MS = 38; // ~26 req/s soft ceiling to stay comfortably below TMDB 429 bursts
+const ENRICHMENT_CACHE_REL_PATH = path.join(".cache", "enrichment-cache.json");
 
 const KNOWN_SOAP_TITLES = [
   "anupamaa", "balika vadhu", "kyunki saas", "kasauti", "yeh rishta",
@@ -437,9 +459,21 @@ function buildRegionalCoreFeeds(preset, dates) {
 }
 
 const tmdbResponseCache = new Map();
+let activeFetchFn = globalThis.fetch;
+let activeMinIntervalMs = TMDB_MIN_INTERVAL_MS;
+let nextRequestSlotMs = 0;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForRateSlot() {
+  if (activeMinIntervalMs <= 0) return;
+  const now = Date.now();
+  const scheduled = Math.max(now, nextRequestSlotMs);
+  nextRequestSlotMs = scheduled + activeMinIntervalMs;
+  const delay = scheduled - now;
+  if (delay > 0) await sleep(delay);
 }
 
 async function fetchTmdbJson(pathWithQuery) {
@@ -452,9 +486,10 @@ async function fetchTmdbJson(pathWithQuery) {
     : `${TMDB_BASE_URL}${pathWithQuery}`;
 
   const promise = (async () => {
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        const res = await fetch(url, {
+        await waitForRateSlot();
+        const res = await activeFetchFn(url, {
           headers: {
             Accept: "application/json",
             "User-Agent": DEFAULT_USER_AGENT
@@ -464,16 +499,19 @@ async function fetchTmdbJson(pathWithQuery) {
         if (res.ok) {
           return await res.json();
         }
-        if ((res.status === 429 || res.status >= 500) && attempt < 2) {
-          const retrySec = Number(res.headers.get("retry-after") || "1");
-          await sleep(Math.min(5000, Math.max(500, retrySec * 1000)));
+        if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+          const retryHeader = Number(res.headers?.get?.("retry-after") || "0");
+          const backoffMs = retryHeader > 0
+            ? retryHeader * 1000
+            : 600 * (2 ** (attempt - 1));
+          await sleep(Math.min(6000, Math.max(500, backoffMs)));
           continue;
         }
         console.warn(`TMDB HTTP ${res.status} for ${pathWithQuery}`);
         return null;
       } catch (err) {
-        if (attempt < 2) {
-          await sleep(800);
+        if (attempt < 3) {
+          await sleep(500 * (2 ** (attempt - 1)));
           continue;
         }
         console.warn(`TMDB fetch failed for ${pathWithQuery}: ${err?.message || err}`);
@@ -487,11 +525,11 @@ async function fetchTmdbJson(pathWithQuery) {
   return promise;
 }
 
-async function fetchTmdbResults(pathWithQuery, pages = 1) {
+async function fetchTmdbResults(pathWithQuery, pages = 1, maxPagesCap = 3) {
   const first = await fetchTmdbJson(pathWithQuery);
   const firstResults = Array.isArray(first?.results) ? first.results : [];
   const totalPages = typeof first?.total_pages === "number" ? first.total_pages : 1;
-  const maxPages = Math.min(pages, totalPages, 3);
+  const maxPages = Math.min(pages, totalPages, maxPagesCap);
   if (maxPages <= 1 || firstResults.length === 0) {
     return firstResults;
   }
@@ -586,6 +624,9 @@ function mapCatalogItem(obj, opts) {
   const vote = typeof obj.vote_average === "number" && !Number.isNaN(obj.vote_average) ? obj.vote_average : null;
   const voteCount = typeof obj.vote_count === "number" && !Number.isNaN(obj.vote_count) ? obj.vote_count : 0;
   const genreIds = Array.isArray(obj.genre_ids) ? obj.genre_ids : [];
+  const mappedGenres = mapGenreIdsToNames(genreIds, isTv);
+  const originalLanguage = normalizeLangCode(obj.original_language);
+  const originCountry = extractOriginCountries(obj);
 
   return {
     id,
@@ -596,10 +637,14 @@ function mapCatalogItem(obj, opts) {
     type: forceItemType || (isTv ? "TV_SERIES" : "MOVIE"),
     year,
     rating: vote != null && vote > 0 ? vote.toFixed(1) : null,
+    voteCount: voteCount > 0 ? Math.round(voteCount) : null,
     quality: "1080p",
     provider: providerName,
     releaseDate: dateStr,
     releaseStatus: resolveReleaseStatus(id, isTv, dateStr, feedForcedStatus, nowPlayingIds, todayStr, cinemaCutoffStr),
+    genres: mappedGenres,
+    originalLanguage,
+    originCountry,
     // Internal metadata (stripped cleanly before JSON serialization)
     _hasRealBackdrop: hasRealBackdrop,
     _voteAvg: vote || 0,
@@ -613,11 +658,11 @@ function stripInternalFields(item) {
   return clean;
 }
 
-async function fetchCatalogRow(feed, ctx) {
+async function fetchCatalogRow(feed, ctx, maxPagesCap = 3) {
   const pages = feed.fetchPages || (feed.fetchTwoPages ? 2 : 1);
-  let results = await fetchTmdbResults(feed.path, pages);
+  let results = await fetchTmdbResults(feed.path, pages, maxPagesCap);
   if (results.length < MIN_ROW_ITEMS && feed.fallbackPath) {
-    const fallbackResults = await fetchTmdbResults(feed.fallbackPath, 1);
+    const fallbackResults = await fetchTmdbResults(feed.fallbackPath, 1, maxPagesCap);
     const seen = new Set(results.map((r) => String(r?.id)));
     for (const r of fallbackResults) {
       const id = r?.id != null ? String(r.id) : null;
@@ -725,7 +770,7 @@ async function verifyImageUrlReachable(url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    const resp = await fetch(url, {
+    const resp = await activeFetchFn(url, {
       method: "HEAD",
       redirect: "follow",
       headers: { "User-Agent": DEFAULT_USER_AGENT },
@@ -741,7 +786,7 @@ async function verifyImageUrlReachable(url) {
   }
 }
 
-async function fetchItemEnrichment(candidate, includeLogos = true) {
+async function fetchItemEnrichment(candidate, includeLogos = true, priorCached = null, nowMs = Date.now()) {
   const isTv = candidate.type === "TV_SERIES" || candidate.type === "ANIME";
   const endpoint = isTv ? "tv" : "movie";
   const append = includeLogos
@@ -753,8 +798,9 @@ async function fetchItemEnrichment(candidate, includeLogos = true) {
   const root = await fetchTmdbJson(pathWithQuery);
   if (!root) return null;
 
-  const imdbId = root.external_ids?.imdb_id || root.imdb_id || null;
+  const imdbId = root.external_ids?.imdb_id || root.imdb_id || priorCached?.data?.imdbId || null;
   let logoUrl = null;
+  let negMetahubAtMs = priorCached?.negMetahubAtMs ?? null;
   if (includeLogos) {
     const logos = Array.isArray(root.images?.logos) ? root.images.logos : [];
     if (logos.length > 0) {
@@ -778,9 +824,15 @@ async function fetchItemEnrichment(candidate, includeLogos = true) {
       }
     }
     if (!logoUrl && typeof imdbId === "string" && imdbId.startsWith("tt")) {
-      const candidateMetaUrl = `https://images.metahub.space/logo/medium/${imdbId}/img.png`;
-      if (await verifyImageUrlReachable(candidateMetaUrl)) {
-        logoUrl = candidateMetaUrl;
+      const hasFreshNegMetahub = negMetahubAtMs != null && (nowMs - negMetahubAtMs) < LOGO_CACHE_TTL_MS;
+      if (!hasFreshNegMetahub) {
+        const candidateMetaUrl = `https://images.metahub.space/logo/medium/${imdbId}/img.png`;
+        if (await verifyImageUrlReachable(candidateMetaUrl)) {
+          logoUrl = candidateMetaUrl;
+          negMetahubAtMs = null;
+        } else {
+          negMetahubAtMs = nowMs;
+        }
       }
     }
   }
@@ -811,8 +863,23 @@ async function fetchItemEnrichment(candidate, includeLogos = true) {
   const episodeCount = isTv && typeof root.number_of_episodes === "number" && root.number_of_episodes > 0
     ? Math.round(root.number_of_episodes)
     : null;
+  const originalLanguage = normalizeLangCode(root.original_language);
+  const originCountry = extractOriginCountries(root);
 
-  return { logoUrl, contentRating, genres, rating, rottenTomatoesRating, episodeCount, voteAvg: voteAvg || 0, voteCount };
+  return {
+    logoUrl,
+    contentRating,
+    genres,
+    rating,
+    rottenTomatoesRating,
+    episodeCount,
+    voteAvg: voteAvg || 0,
+    voteCount,
+    imdbId: typeof imdbId === "string" && /^tt\d+$/.test(imdbId) ? imdbId : null,
+    originalLanguage,
+    originCountry,
+    _negMetahubAtMs: negMetahubAtMs
+  };
 }
 
 async function buildRawTopTenCandidates(pathWithQuery, fallbackPath, type, ctx, opts = {}) {
@@ -856,7 +923,7 @@ async function buildRawTopTenCandidates(pathWithQuery, fallbackPath, type, ctx, 
   return items;
 }
 
-function deduplicateBundleRows(rows, targetSize = TARGET_ROW_ITEMS) {
+export function deduplicateBundleRows(rows, targetSize = TARGET_ROW_ITEMS) {
   const seenIds = new Set();
   return rows.map((row) => {
     const fresh = [];
@@ -870,9 +937,9 @@ function deduplicateBundleRows(rows, targetSize = TARGET_ROW_ITEMS) {
       }
     }
     const chosen = fresh.slice(0, targetSize);
-    if (chosen.length < MIN_ROW_ITEMS && overflow.length > 0) {
+    if (chosen.length < MIN_BACKFILL_ITEMS && overflow.length > 0) {
       for (const item of overflow) {
-        if (chosen.length >= Math.min(targetSize, 12)) break;
+        if (chosen.length >= Math.min(targetSize, MIN_BACKFILL_ITEMS)) break;
         chosen.push(item);
       }
     }
@@ -883,9 +950,46 @@ function deduplicateBundleRows(rows, targetSize = TARGET_ROW_ITEMS) {
   }).filter((row) => row.items.length > 0);
 }
 
-async function main() {
+async function loadEnrichmentCache(cachePath) {
+  try {
+    const raw = await readFile(cachePath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed?.version === CACHE_VERSION && parsed.entries && typeof parsed.entries === "object") {
+      return parsed.entries;
+    }
+  } catch {
+    // Missing or corrupt cache starts fresh safely
+  }
+  return {};
+}
+
+async function saveEnrichmentCache(cachePath, entries, nowMs) {
+  const pruned = pruneEnrichmentCache(entries, nowMs);
+  await mkdir(path.dirname(cachePath), { recursive: true });
+  await writeFile(
+    cachePath,
+    JSON.stringify({ version: CACHE_VERSION, updatedAtMs: nowMs, entries: pruned }),
+    "utf8"
+  );
+  return Object.keys(pruned).length;
+}
+
+export async function main(options = {}) {
+  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(scriptDir, "..");
+  const publicDir = options.publicDir || path.join(repoRoot, "public");
+  const cachePath = options.cachePath || path.join(repoRoot, ENRICHMENT_CACHE_REL_PATH);
+  const generatedAtMs = options.nowMs || Date.now();
+  const simulateV2Failure = Boolean(options.simulateV2Failure);
+
+  tmdbResponseCache.clear();
+  nextRequestSlotMs = 0;
+  activeFetchFn = options.fetchFn || globalThis.fetch;
+  activeMinIntervalMs = options.minIntervalMs ?? TMDB_MIN_INTERVAL_MS;
+
   console.log(`Catalog upstream mode: ${TMDB_API_KEY ? "direct TMDB API" : "Euthopiar vault gateway"}`);
-  const generatedAtMs = Date.now();
+  const cachedEntries = await loadEnrichmentCache(cachePath);
+  const cacheStats = { hits: 0, misses: 0 };
   const todayStr = new Date(generatedAtMs).toISOString().slice(0, 10);
   const cinemaCutoffStr = new Date(generatedAtMs - 42 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const eighteenMonthsAgoStr = new Date(generatedAtMs - 548 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -1100,13 +1204,43 @@ async function main() {
   console.log(`Enriching ${heroEntries.length} hero/Top 10 candidates (logos + ratings + episode counts) + ${tvCheckEntries.length} TV episode checks...`);
 
   const enrichmentMap = new Map();
+  async function enrichAndCache(key, item, includeLogos) {
+    const isTv = item.type === "TV_SERIES" || item.type === "ANIME";
+    const prior = cachedEntries[key];
+    if (isCacheEntryFresh(prior, { isTv, includeLogos, nowMs: generatedAtMs })) {
+      prior.lastSeenMs = generatedAtMs;
+      enrichmentMap.set(key, prior.data);
+      cacheStats.hits++;
+      return;
+    }
+    cacheStats.misses++;
+    const enriched = await fetchItemEnrichment(item, includeLogos, prior, generatedAtMs);
+    if (enriched) {
+      const { _negMetahubAtMs, ...cleanData } = enriched;
+      const mergedData = !includeLogos && prior?.hasLogos && prior?.data?.logoUrl && !cleanData.logoUrl
+        ? { ...cleanData, logoUrl: prior.data.logoUrl }
+        : cleanData;
+      enrichmentMap.set(key, mergedData);
+      cachedEntries[key] = {
+        fetchedAtMs: generatedAtMs,
+        lastSeenMs: generatedAtMs,
+        hasLogos: includeLogos || Boolean(prior?.hasLogos),
+        logoFetchedAtMs: includeLogos ? generatedAtMs : (prior?.logoFetchedAtMs ?? null),
+        negMetahubAtMs: _negMetahubAtMs ?? null,
+        data: mergedData
+      };
+    } else if (prior?.data) {
+      // Fall back to stale cache entry on transient TMDB error instead of dropping episode count / logo
+      prior.lastSeenMs = generatedAtMs;
+      enrichmentMap.set(key, prior.data);
+    }
+  }
+
   await mapWithConcurrency(heroEntries, CONCURRENCY_LIMIT, async ([key, item]) => {
-    const enriched = await fetchItemEnrichment(item, true);
-    if (enriched) enrichmentMap.set(key, enriched);
+    await enrichAndCache(key, item, true);
   });
   await mapWithConcurrency(tvCheckEntries, CONCURRENCY_LIMIT, async ([key, item]) => {
-    const enriched = await fetchItemEnrichment(item, false);
-    if (enriched) enrichmentMap.set(key, enriched);
+    await enrichAndCache(key, item, false);
   });
 
   const longRunningExcludedIds = new Set();
@@ -1117,6 +1251,8 @@ async function main() {
     const mergedVoteCount = enriched?.voteCount || item._voteCount || 0;
     const epCount = enriched?.episodeCount ?? item.episodeCount ?? null;
     const genres = enriched?.genres?.length ? enriched.genres : (item.genres || []);
+    const originalLanguage = enriched?.originalLanguage || item.originalLanguage || null;
+    const originCountry = enriched?.originCountry?.length ? enriched.originCountry : (item.originCountry || []);
 
     if ((item.type === "TV_SERIES" || item.type === "ANIME") && epCount != null && epCount > MAX_SERIES_EPISODES) {
       longRunningExcludedIds.add(String(item.id));
@@ -1127,7 +1263,9 @@ async function main() {
       _voteAvg: mergedVoteAvg,
       _voteCount: mergedVoteCount,
       episodeCount: epCount,
-      genres
+      genres,
+      originalLanguage,
+      originCountry
     };
     const allowLogo = isHeroWorthyQuality(candidateForHeroGate, presetTier);
 
@@ -1137,7 +1275,10 @@ async function main() {
       contentRating: enriched?.contentRating || item.contentRating || null,
       rottenTomatoesRating: enriched?.rottenTomatoesRating || item.rottenTomatoesRating || null,
       rating: enriched?.rating || item.rating || null,
+      voteCount: mergedVoteCount > 0 ? Math.round(mergedVoteCount) : (item.voteCount ?? null),
       genres,
+      originalLanguage,
+      originCountry,
       episodeCount: epCount
     };
   }
@@ -1236,13 +1377,13 @@ async function main() {
     process.exit(1);
   }
 
-  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const publicDir = path.resolve(scriptDir, "..", "public");
   await mkdir(publicDir, { recursive: true });
 
   const writtenFiles = [];
   async function writeBundle(fileName, payload) {
-    await writeFile(path.join(publicDir, fileName), JSON.stringify(payload), "utf8");
+    const targetPath = path.join(publicDir, fileName);
+    await mkdir(path.dirname(targetPath), { recursive: true });
+    await writeFile(targetPath, JSON.stringify(payload), "utf8");
     writtenFiles.push(fileName);
   }
 
@@ -1267,6 +1408,37 @@ async function main() {
     trendingAllDay: finalTrendingAllDay
   });
 
+  // Persist v2 shards inside an isolated guard so any v2 hiccup NEVER blocks fresh v1 publishing.
+  let v2Summary = null;
+  if (!options.skipV2) {
+    try {
+      if (simulateV2Failure) {
+        throw new Error("Simulated v2 failure for isolation test");
+      }
+      const v2Result = await buildAndWriteV2Shards({
+        publicDir,
+        generatedAtMs,
+        dates,
+        ctx,
+        allExcludedSet,
+        longRunningExcludedIds,
+        cachedEntries,
+        enrichmentMap,
+        enrichAndCache,
+        patchItem,
+        enrichmentKeyFor,
+        progressiveDefs,
+        animeFeeds,
+        globalCoreFeeds: buildRegionalCoreFeeds(REGION_PRESETS[0], dates)
+      });
+      v2Summary = v2Result;
+    } catch (err) {
+      console.warn("[v2] Isolated v2 shard generation failed (v1 bundles remain fresh & intact):", err?.message || err);
+    }
+  }
+
+  const savedCacheCount = await saveEnrichmentCache(cachePath, cachedEntries, generatedAtMs);
+
   const manifest = {
     version: 1,
     generatedAtMs,
@@ -1278,15 +1450,269 @@ async function main() {
       animeRails: finalAnimeRows.length,
       heroCandidatesEnriched: heroEntries.length,
       tvEpisodeChecks: tvCheckEntries.length,
-      excludedLongRunningOrSoapIds: allExcludedSet.size
-    }
+      excludedLongRunningOrSoapIds: allExcludedSet.size,
+      cacheHits: cacheStats.hits,
+      cacheMisses: cacheStats.misses,
+      cacheSize: savedCacheCount
+    },
+    ...(v2Summary ? { v2: { schemaVersion: 2, manifestPath: "v2/manifest.json" } } : {})
   };
   await writeFile(path.join(publicDir, "manifest.json"), JSON.stringify(manifest), "utf8");
-  console.log(`Generated ${manifest.files.length} static catalog JSON files in ${publicDir}`);
-  console.log(`Summary: heroEnriched=${heroEntries.length}, tvEpisodeChecks=${tvCheckEntries.length}, excludedSoapOrGt100=${allExcludedSet.size}`);
+  console.log(`Generated ${manifest.files.length} v1 catalog files + ${v2Summary ? v2Summary.totalFiles : 0} v2 files in ${publicDir}`);
+  console.log(`Summary: heroEnriched=${heroEntries.length}, tvEpisodeChecks=${tvCheckEntries.length}, cacheHits=${cacheStats.hits}, cacheMisses=${cacheStats.misses}, cacheSize=${savedCacheCount}`);
+  return { manifest, v2Summary, cacheStats };
 }
 
-main().catch((err) => {
-  console.error("Catalog generation failed:", err);
-  process.exit(1);
-});
+async function buildAndWriteV2Shards({
+  publicDir,
+  generatedAtMs,
+  dates,
+  ctx,
+  allExcludedSet,
+  longRunningExcludedIds,
+  cachedEntries,
+  enrichmentMap,
+  enrichAndCache,
+  patchItem,
+  enrichmentKeyFor,
+  progressiveDefs,
+  animeFeeds,
+  globalCoreFeeds
+}) {
+  const v2Root = path.join(publicDir, "v2");
+  await mkdir(v2Root, { recursive: true });
+  const providerFiles = {};
+  const railIndex = {};
+  const pagedSet = new Set(PAGED_PROVIDER_REGIONS);
+  let providerFileCount = 0;
+  let pageFileCount = 0;
+  const v2HeroQueue = new Map();
+  const v2TvQueue = new Map();
+
+  function queueV2Enrich(item, needsLogo) {
+    if (!item || !item.id) return;
+    const key = enrichmentKeyFor(item);
+    if (needsLogo) {
+      if (!v2HeroQueue.has(key)) v2HeroQueue.set(key, item);
+      v2TvQueue.delete(key);
+    } else if (item.type === "TV_SERIES" || item.type === "ANIME") {
+      if (!v2HeroQueue.has(key) && !v2TvQueue.has(key)) v2TvQueue.set(key, item);
+    }
+  }
+
+  function cleanPagedItems(rawItems, soapSet, enforceCap) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of rawItems) {
+      const patched = patchItem(raw, "major");
+      const key = `${patched.type}:${patched.id}`;
+      if (seen.has(key)) continue;
+      if (enforceCap && isSoapOrJunkEnriched(patched, enrichmentMap.get(enrichmentKeyFor(patched)), soapSet)) {
+        continue;
+      }
+      seen.add(key);
+      out.push(stripInternalFields(patched));
+    }
+    return out;
+  }
+
+  // 1) Fetch provider rows across all 17 watch regions (1 page for standard regions, up to 5 pages for IN/US/GB)
+  const providerRawData = [];
+  for (const region of WATCH_REGIONS) {
+    const providers = providersForRegion(region);
+    providerFiles[region] = [];
+    const pagesToFetch = pagedSet.has(region) ? MAX_V2_PAGES : 1;
+    for (const provider of providers) {
+      const specs = buildProviderRowSpecs(provider, region, JUNK_TV_GENRES);
+      const fetchedRows = (await mapWithConcurrency(specs, CONCURRENCY_LIMIT, async (spec) => {
+        const feed = { ...spec, fetchPages: pagesToFetch };
+        const row = await fetchCatalogRow(feed, ctx, MAX_V2_PAGES);
+        if (!row) return null;
+        return { spec, row };
+      })).filter(Boolean);
+
+      if (fetchedRows.length === 0) continue;
+      // Queue hero ClearLogos for top 6 movies + top 6 TV series per provider so switching is 0 Worker calls
+      let movieLogos = 0;
+      let tvLogos = 0;
+      for (const { spec, row } of fetchedRows) {
+        const page1 = row.items.slice(0, TARGET_ROW_ITEMS);
+        for (const item of page1) {
+          if (item.type === "MOVIE" && movieLogos < 6 && isHeroWorthyQuality(item, "major")) {
+            queueV2Enrich(item, true);
+            movieLogos++;
+          } else if ((item.type === "TV_SERIES" || item.type === "ANIME") && tvLogos < 6 && isHeroWorthyQuality(item, "major")) {
+            queueV2Enrich(item, true);
+            tvLogos++;
+          } else if (spec.enforceEpisodeCap) {
+            queueV2Enrich(item, false);
+          }
+        }
+        if (pagedSet.has(region) && spec.enforceEpisodeCap) {
+          for (const item of row.items.slice(TARGET_ROW_ITEMS, TARGET_ROW_ITEMS * MAX_V2_PAGES)) {
+            queueV2Enrich(item, false);
+          }
+        }
+      }
+      providerRawData.push({ region, provider, fetchedRows });
+    }
+  }
+
+  // 2) Fetch global paginated rails (pages 1..5 for 6 core + 38 progressive + 7 anime rails)
+  const globalPagedSpecs = [];
+  const seenGlobalSlugs = new Set();
+  for (const feed of [...globalCoreFeeds, ...progressiveDefs, ...animeFeeds]) {
+    const slug = slugifyRail(feed.title);
+    if (seenGlobalSlugs.has(slug)) continue;
+    seenGlobalSlugs.add(slug);
+    globalPagedSpecs.push({ slug, feed: { ...feed, fetchPages: MAX_V2_PAGES } });
+  }
+  const globalPagedRows = (await mapWithConcurrency(globalPagedSpecs, CONCURRENCY_LIMIT, async ({ slug, feed }) => {
+    const row = await fetchCatalogRow(feed, ctx, MAX_V2_PAGES);
+    if (!row) return null;
+    if (feed.enforceEpisodeCap) {
+      for (const item of row.items.slice(0, TARGET_ROW_ITEMS * MAX_V2_PAGES)) {
+        queueV2Enrich(item, false);
+      }
+    }
+    return { slug, feed, row };
+  })).filter(Boolean);
+
+  // 3) Enrich only newly discovered v2 items (reusing persistent cache!)
+  await mapWithConcurrency(Array.from(v2HeroQueue.entries()), CONCURRENCY_LIMIT, async ([key, item]) => {
+    await enrichAndCache(key, item, true);
+  });
+  await mapWithConcurrency(Array.from(v2TvQueue.entries()), CONCURRENCY_LIMIT, async ([key, item]) => {
+    await enrichAndCache(key, item, false);
+  });
+
+  const soapSet = new Set([...allExcludedSet, ...longRunningExcludedIds]);
+
+  // 4) Write compact v2/providers/<REGION>/<provider>.json + paged provider shards (IN/US/GB)
+  for (const { region, provider, fetchedRows } of providerRawData) {
+    const compactRows = [];
+    for (const { spec, row } of fetchedRows) {
+      const cleanItems = cleanPagedItems(row.items, soapSet, spec.enforceEpisodeCap);
+      const page1 = cleanItems.slice(0, TARGET_ROW_ITEMS);
+      if (page1.length < 3) continue;
+      compactRows.push({
+        slug: spec.slug,
+        title: row.title,
+        eyebrow: row.eyebrow,
+        subtitle: row.subtitle,
+        type: spec.forceItemType === "TV_SERIES" ? "T" : "M",
+        items: page1.map(encodeCompactV2Item)
+      });
+
+      if (pagedSet.has(region) && cleanItems.length > 0) {
+        const { maxPage, totalItems, pages } = paginateCompactItems(cleanItems, { pageSize: TARGET_ROW_ITEMS, maxPages: MAX_V2_PAGES });
+        if (maxPage >= 1) {
+          const relPath = `v2/pages/prov/${region}/${provider.id}_${spec.slug}.json`;
+          const fullPath = path.join(publicDir, relPath);
+          await mkdir(path.dirname(fullPath), { recursive: true });
+          await writeFile(
+            fullPath,
+            JSON.stringify({
+              generatedAtMs,
+              region,
+              provider: provider.id,
+              slug: spec.slug,
+              title: row.title,
+              type: spec.forceItemType === "TV_SERIES" ? "T" : "M",
+              pageSize: TARGET_ROW_ITEMS,
+              maxPage,
+              totalItems,
+              pages
+            }),
+            "utf8"
+          );
+          pageFileCount++;
+        }
+      }
+    }
+    if (compactRows.length === 0) continue;
+    const provPath = path.join(v2Root, "providers", region, `${provider.id}.json`);
+    await mkdir(path.dirname(provPath), { recursive: true });
+    await writeFile(
+      provPath,
+      JSON.stringify({
+        generatedAtMs,
+        region,
+        provider: provider.id,
+        displayName: provider.displayName,
+        rows: compactRows
+      }),
+      "utf8"
+    );
+    providerFiles[region].push(provider.id);
+    providerFileCount++;
+  }
+
+  // 5) Write compact v2/pages/global/<slug>.json shards
+  for (const { slug, feed, row } of globalPagedRows) {
+    const cleanItems = cleanPagedItems(row.items, soapSet, Boolean(feed.enforceEpisodeCap));
+    if (cleanItems.length === 0) continue;
+    const { maxPage, totalItems, pages } = paginateCompactItems(cleanItems, { pageSize: TARGET_ROW_ITEMS, maxPages: MAX_V2_PAGES });
+    if (maxPage < 1) continue;
+    const relPath = `v2/pages/global/${slug}.json`;
+    const fullPath = path.join(publicDir, relPath);
+    await mkdir(path.dirname(fullPath), { recursive: true });
+    await writeFile(
+      fullPath,
+      JSON.stringify({
+        generatedAtMs,
+        slug,
+        title: row.title,
+        eyebrow: row.eyebrow,
+        subtitle: row.subtitle,
+        type: feed.forceItemType === "ANIME" ? "A" : (feed.path.includes("/discover/tv") || feed.path.includes("/trending/tv") ? "T" : (feed.path.includes("/all/") ? "MIX" : "M")),
+        pageSize: TARGET_ROW_ITEMS,
+        maxPage,
+        totalItems,
+        pages
+      }),
+      "utf8"
+    );
+    railIndex[slug] = { path: relPath, title: row.title, maxPage, totalItems };
+    pageFileCount++;
+  }
+
+  // 6) Write v2/imdb_to_tmdb.json (m:/t: prefixed from already-fetched external_ids)
+  const imdbToTmdb = buildImdbToTmdbMap(enrichmentMap, cachedEntries);
+  await writeFile(path.join(v2Root, "imdb_to_tmdb.json"), JSON.stringify(imdbToTmdb), "utf8");
+
+  // 7) Write v2/manifest.json
+  const v2Manifest = {
+    schemaVersion: 2,
+    generatedAtMs,
+    generatedAtIso: new Date(generatedAtMs).toISOString(),
+    imgBase: TMDB_IMAGE_BASES,
+    availableProviderRegions: Object.keys(providerFiles).filter((r) => providerFiles[r].length > 0),
+    pagedProviderRegions: PAGED_PROVIDER_REGIONS,
+    providerFiles,
+    railIndex,
+    counts: {
+      providerFiles: providerFileCount,
+      pageFiles: pageFileCount,
+      imdbMappings: Object.keys(imdbToTmdb).length,
+      v2ExtraHeroEnriched: v2HeroQueue.size,
+      v2ExtraTvChecks: v2TvQueue.size
+    }
+  };
+  await writeFile(path.join(v2Root, "manifest.json"), JSON.stringify(v2Manifest), "utf8");
+
+  return {
+    providerFiles: providerFileCount,
+    pageFiles: pageFileCount,
+    imdbMappings: Object.keys(imdbToTmdb).length,
+    totalFiles: providerFileCount + pageFileCount + 2
+  };
+}
+
+const isCliEntry = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isCliEntry) {
+  main().catch((err) => {
+    console.error("Catalog generation failed:", err);
+    process.exit(1);
+  });
+}
