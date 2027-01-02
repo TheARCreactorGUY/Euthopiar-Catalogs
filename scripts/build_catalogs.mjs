@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -1458,6 +1458,16 @@ export async function main(options = {}) {
     ...(v2Summary ? { v2: { schemaVersion: 2, manifestPath: "v2/manifest.json" } } : {})
   };
   await writeFile(path.join(publicDir, "manifest.json"), JSON.stringify(manifest), "utf8");
+
+  // Copy static watermarked supporter preview teasers into published GitHub Pages output
+  const staticPreviewsDir = path.join(repoRoot, "static", "previews");
+  try {
+    await access(staticPreviewsDir);
+    await cp(staticPreviewsDir, path.join(publicDir, "previews"), { recursive: true, force: true });
+  } catch {
+    // Optional static previews folder absent
+  }
+
   console.log(`Generated ${manifest.files.length} v1 catalog files + ${v2Summary ? v2Summary.totalFiles : 0} v2 files in ${publicDir}`);
   console.log(`Summary: heroEnriched=${heroEntries.length}, tvEpisodeChecks=${tvCheckEntries.length}, cacheHits=${cacheStats.hits}, cacheMisses=${cacheStats.misses}, cacheSize=${savedCacheCount}`);
   return { manifest, v2Summary, cacheStats };
